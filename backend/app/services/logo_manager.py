@@ -348,6 +348,14 @@ class LogoManager:
             for_logo=False,
             hex_code=hex_code,
         )
+        # QFA callsigns cover passenger Qantas and Express Freighters metal.
+        # Freight A321s such as VH-XF8 (QFA7332) wear Qantas Freight titles.
+        if (
+            brand_icao == "QFA"
+            and operator_name
+            and "express freighter" in operator_name.lower()
+        ):
+            return "Qantas Freight"
         if brand_icao:
             short = _AIRLINE_DISPLAY_NAMES.get(brand_icao)
             if short:

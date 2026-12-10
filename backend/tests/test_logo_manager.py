@@ -218,6 +218,18 @@ def test_airline_display_name_prefers_callsign_over_operator():
     assert name == "QantasLink"
 
 
+def test_airline_display_name_express_freighters_is_qantas_freight():
+    """QFA7332 on VH-XF8 is Qantas Freight, not the passenger brand."""
+    name = logo_manager.airline_display_name(
+        operator_icao="QFA",
+        callsign="QFA7332",
+        registration="VH-XF8",
+        operator_name="Express Freighters Australia Pty Limited",
+        hex_code="7C7546",
+    )
+    assert name == "Qantas Freight"
+
+
 def test_airline_display_name_qantas_from_callsign():
     name = logo_manager.airline_display_name(
         operator_icao="QFA",

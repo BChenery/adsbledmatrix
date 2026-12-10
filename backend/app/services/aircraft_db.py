@@ -16,6 +16,8 @@ from app.services.logo_manager import logo_manager
 # isn't available. Key: operator name fragment (lowercase), Value: target ICAO.
 _OPERATOR_LOGO_ALIASES: Dict[str, str] = {
     "qantas": "QFA",
+    "qantas freight": "QFA",
+    "express freighters": "QFA",
     "qantaslink": "QFA",
     "sunstate": "QFA",
     "network aviation": "QFA",

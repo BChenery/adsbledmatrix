@@ -625,12 +625,16 @@ class DisplayEngine:
 
     def _draw_image(self, img: Image.Image, x: int, y: int, w: int, h: int, element: Any, ctx: RenderContext):
         path = element.image_path
-        if not path and ctx.enriched:
-            icao = ctx.enriched.get("operator_icao")
+        # Enrichment is {} when the hex is missing from the aircraft DB. That
+        # dict is falsy, but the callsign can still resolve an airline logo
+        # (QFA7332 → Qantas). Idle frames have no aircraft and must stay blank.
+        if not path and (ctx.aircraft or ctx.enriched):
+            enriched = ctx.enriched or {}
+            icao = enriched.get("operator_icao")
             callsign = ctx.aircraft.callsign if ctx.aircraft else None
-            registration = ctx.enriched.get("registration")
-            type_code = ctx.enriched.get("type_code")
-            type_name = ctx.enriched.get("type_name")
+            registration = enriched.get("registration")
+            type_code = enriched.get("type_code")
+            type_name = enriched.get("type_name")
             logo_path = logo_manager.logo_path_for_aircraft(
                 icao,
                 callsign,

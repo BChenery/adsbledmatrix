@@ -517,6 +517,36 @@ def test_vertical_rate_uses_custom_font_size(engine):
     )
 
 
+def test_draw_image_uses_callsign_logo_when_enrichment_is_empty(engine, tmp_path, monkeypatch):
+    """A known callsign must still paint a logo when the hex is not in the DB.
+
+    db.enrich() returns {} for an unknown hex. That value is falsy, so the
+    renderer used to skip the logo lookup even though QFA7332 maps to Qantas.
+    """
+    from types import SimpleNamespace
+    from PIL import Image
+    from app.config import settings
+    from app.services.display_engine import RenderContext
+
+    logos_dir = tmp_path / "airline_logos"
+    logos_dir.mkdir()
+    logo = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    for y in range(4, 12):
+        for x in range(4, 12):
+            logo.putpixel((x, y), (220, 0, 0, 255))
+    logo.save(logos_dir / "QFA.png")
+    monkeypatch.setattr(settings, "logos_dir", logos_dir)
+
+    element = SimpleNamespace(image_path=None)
+    aircraft = SimpleNamespace(callsign="QFA7332", hex_code="7C7546")
+    ctx = RenderContext(aircraft=aircraft, enriched={})
+
+    img = Image.new("RGB", (32, 32), (0, 0, 0))
+    engine._draw_image(img, 0, 0, 32, 32, element, ctx)
+
+    assert any(px[0] > 150 and px[1] < 40 for px in img.getdata())
+
+
 def test_draw_image_thresholds_alpha_fringe(engine, tmp_path):
     """Semi-transparent coloured edge pixels should be removed, not drawn as dots."""
     from unittest.mock import MagicMock
