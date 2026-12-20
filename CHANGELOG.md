@@ -5,6 +5,11 @@ All notable user-facing changes to ADS-B LED Display.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 Versions follow the `VERSION` file and GitHub releases.
 
+## [0.1.74] - 2026-12-20
+
+### Fixed
+- Quiet sky no longer looks like a dead network feed: SBS sessions stay connected when no aircraft are transmitting, and half-open sockets are detected with TCP keepalive instead of a 45s “no data” stall
+
 ## [0.1.72] - 2026-10-05
 
 ### Added

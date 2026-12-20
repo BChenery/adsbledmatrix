@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,6 +11,16 @@ from app.services.adsb_receiver import ADSBReceiver
 @pytest.fixture
 def receiver():
     return ADSBReceiver()
+
+
+def test_connected_is_tcp_session_not_recent_bytes(receiver):
+    """Empty sky produces no SBS bytes; that must not look disconnected."""
+    receiver._connected = True
+    receiver._last_data_at = datetime.utcnow() - timedelta(seconds=600)
+    assert receiver.connected is True
+
+    receiver._connected = False
+    assert receiver.connected is False
 
 
 def test_initial_endpoint_from_settings(receiver):
@@ -54,6 +65,7 @@ async def test_stop_swallows_connection_reset_from_wait_closed(receiver):
     """SBS peers often RST on close; stop must not raise so config save works."""
     reader = AsyncMock()
     writer = MagicMock()
+    writer.get_extra_info = MagicMock(return_value=None)
     writer.wait_closed = AsyncMock(side_effect=ConnectionResetError(104, "Connection reset by peer"))
     hold = asyncio.Event()
 
@@ -109,6 +121,7 @@ async def test_set_endpoint_recovers_dead_task_without_endpoint_change(receiver)
 async def test_read_loop_sets_connected_true(receiver):
     reader = AsyncMock()
     writer = MagicMock()
+    writer.get_extra_info = MagicMock(return_value=None)
     writer.wait_closed = AsyncMock()
     read_started = asyncio.Event()
 
@@ -136,3 +149,45 @@ async def test_read_loop_sets_connected_true(receiver):
     writer.close.assert_called_once()
     writer.wait_closed.assert_awaited_once()
     mock_open.assert_called_once_with("127.0.0.1", 30003)
+
+
+@pytest.mark.asyncio
+async def test_quiet_read_timeouts_keep_session(receiver):
+    """SBS can be silent for minutes with no aircraft; stay connected."""
+    reader = AsyncMock()
+    writer = MagicMock()
+    writer.get_extra_info = MagicMock(return_value=None)
+    writer.wait_closed = AsyncMock()
+    timeouts = 0
+    five_timeouts = asyncio.Event()
+    hold = asyncio.Event()
+
+    async def fake_wait_for(awaitable, timeout=None):
+        nonlocal timeouts
+        # Close the underlying coroutine so it does not warn.
+        if hasattr(awaitable, "close"):
+            awaitable.close()
+        timeouts += 1
+        if timeouts <= 5:
+            if timeouts == 5:
+                five_timeouts.set()
+            raise asyncio.TimeoutError()
+        await hold.wait()
+        return b""
+
+    with patch("app.services.adsb_receiver.asyncio.open_connection", new_callable=AsyncMock) as mock_open, \
+         patch("app.services.adsb_receiver.asyncio.wait_for", side_effect=fake_wait_for), \
+         patch.object(receiver, "_clean_stale") as clean_stale:
+        mock_open.return_value = (reader, writer)
+        receiver._running = True
+        task = asyncio.create_task(receiver._read_loop())
+        await five_timeouts.wait()
+        assert receiver.connected is True
+        assert clean_stale.call_count >= 5
+        receiver._running = False
+        hold.set()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass

@@ -2,6 +2,7 @@ import asyncio
 import logging
 import math
 import random
+import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Dict, Optional, Callable, List
@@ -42,10 +43,12 @@ class LiveAircraft:
 class ADSBReceiver:
     """Reads SBS/BaseStation format from readsb TCP port 30003."""
 
-    # Reconnect if no SBS bytes arrive for this long (half-open / stalled TCP).
-    # Quiet airspace can still produce heartbeats from distant aircraft; 45s is
-    # long enough to avoid thrashing while recovering stuck sessions quickly.
-    STALL_TIMEOUT_SECONDS = 45.0
+    # SBS only emits MSG lines when aircraft are heard. An empty sky is a quiet
+    # but healthy TCP session — do not treat idle bytes as a stall. Half-open
+    # sockets are detected via TCP keepalive instead.
+    _KEEPALIVE_IDLE_SECONDS = 60
+    _KEEPALIVE_INTERVAL_SECONDS = 10
+    _KEEPALIVE_COUNT = 3
 
     def __init__(self):
         self.aircraft: Dict[str, LiveAircraft] = {}
@@ -62,11 +65,8 @@ class ADSBReceiver:
 
     @property
     def connected(self) -> bool:
-        """True while a TCP session is open and not yet stalled."""
-        if not self._connected or self._last_data_at is None:
-            return False
-        idle = (datetime.utcnow() - self._last_data_at).total_seconds()
-        return idle < self.STALL_TIMEOUT_SECONDS
+        """True while the SBS TCP session is open (quiet sky still counts)."""
+        return self._connected
 
     @property
     def endpoint(self) -> tuple[str, int]:
@@ -138,6 +138,41 @@ class ADSBReceiver:
             # Closing a reset SBS socket often raises ConnectionResetError.
             pass
 
+    def _enable_tcp_keepalive(self, writer) -> None:
+        """Probe half-open sessions without mistaking a quiet sky for a stall."""
+        sock = writer.get_extra_info("socket") if writer is not None else None
+        if sock is None:
+            return
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            if hasattr(socket, "TCP_KEEPIDLE"):
+                sock.setsockopt(
+                    socket.IPPROTO_TCP,
+                    socket.TCP_KEEPIDLE,
+                    self._KEEPALIVE_IDLE_SECONDS,
+                )
+            elif hasattr(socket, "TCP_KEEPALIVE"):
+                # macOS uses TCP_KEEPALIVE for the idle probe delay.
+                sock.setsockopt(
+                    socket.IPPROTO_TCP,
+                    socket.TCP_KEEPALIVE,
+                    self._KEEPALIVE_IDLE_SECONDS,
+                )
+            if hasattr(socket, "TCP_KEEPINTVL"):
+                sock.setsockopt(
+                    socket.IPPROTO_TCP,
+                    socket.TCP_KEEPINTVL,
+                    self._KEEPALIVE_INTERVAL_SECONDS,
+                )
+            if hasattr(socket, "TCP_KEEPCNT"):
+                sock.setsockopt(
+                    socket.IPPROTO_TCP,
+                    socket.TCP_KEEPCNT,
+                    self._KEEPALIVE_COUNT,
+                )
+        except OSError as e:
+            logger.debug("TCP keepalive not enabled: %s", e)
+
     async def _read_loop(self):
         while self._running:
             writer = None
@@ -146,6 +181,7 @@ class ADSBReceiver:
                 reader, writer = await asyncio.open_connection(
                     self._readsb_host, self._readsb_port
                 )
+                self._enable_tcp_keepalive(writer)
                 self._connected = True
                 self._last_data_at = datetime.utcnow()
                 logger.info(
@@ -166,19 +202,8 @@ class ADSBReceiver:
                             line, buffer = buffer.split("\n", 1)
                             self._parse_line(line.strip())
                     except asyncio.TimeoutError:
-                        # Drop zombies even when the wire is quiet.
+                        # Quiet sky is normal on SBS — prune stale tracks and wait.
                         self._clean_stale()
-                        idle = (
-                            (datetime.utcnow() - self._last_data_at).total_seconds()
-                            if self._last_data_at
-                            else 0.0
-                        )
-                        if idle >= self.STALL_TIMEOUT_SECONDS:
-                            logger.warning(
-                                "readsb stall: no data for %.0fs, reconnecting",
-                                idle,
-                            )
-                            break
                         continue
             except asyncio.CancelledError:
                 self._connected = False
@@ -190,7 +215,7 @@ class ADSBReceiver:
             finally:
                 self._connected = False
                 await self._close_writer(writer)
-            # Pause before reconnect so we don't spin on a hard fail / stall.
+            # Pause before reconnect so we don't spin on a hard fail.
             if self._running:
                 await asyncio.sleep(retry_delay)
 
